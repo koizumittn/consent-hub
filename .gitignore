@@ -1,7 +1,60 @@
-.DS_Store
+# Dependencies
 node_modules/
+.pnp
+.pnp.js
+
+# Build / Compile outputs
 dist/
+build/
+out/
+.vite/
+*.tsbuildinfo
+
+# AWS CDK
+cdk.out/
+.cdk.staging/
+# Note: cdk.context.json is intentionally not ignored to keep synth deterministic across environments.
+
+# Environment variables & secrets
 .env
 .env.*
 !.env.example
-cdk.out/
+!.env.*.example
+*.pem
+*.key
+
+# Testing & Coverage
+coverage/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# Caches & Logs
+.cache/
+.eslintcache
+.turbo/
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editors / IDEs
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+
+# Temporary files
+tmp/
+temp/
