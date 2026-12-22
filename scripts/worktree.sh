@@ -1,15 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Git worktree management script for consent-hub (Bash 3.2 compatible)
+# Purpose:    Manage issue-scoped git worktrees outside the repository root.
+# SideEffect: Creates/removes sibling dirs (<repo>-worktrees/issue-<N>),
+#             manages local branches, copies .env/.env.local, and runs lockfile install.
+# Runtime:    Bash 3.2+ (macOS), git 2.x; optional: gh, pnpm, npm.
+# Exit codes: 0 ok | 1 usage/validation error | 2 repo/state conflict
 
 DEFAULT_BASE_BRANCH="${WORKTREE_BASE_BRANCH:-main}"
 DEFAULT_REMOTE="${WORKTREE_REMOTE:-origin}"
 DEFAULT_TYPE="feat"
 
+EXIT_OK=0
+EXIT_USAGE=1
+EXIT_STATE=2
+
 die() {
-  echo "ERROR: $*" >&2
-  exit 1
+  local code="${2:-$EXIT_USAGE}"
+  echo "ERROR: $1" >&2
+  exit "$code"
+}
+
+die_usage() {
+  die "$1" "$EXIT_USAGE"
+}
+
+die_state() {
+  die "$1" "$EXIT_STATE"
 }
 
 info() {
@@ -29,22 +46,37 @@ Usage:
   scripts/worktree.sh sync [--base <branch>]
 
 Commands:
-  create   Create a new worktree and branch for the given issue number.
-           Branch format: <type>/issue-<issue>[-<slug>]
-           If [slug] is omitted and gh CLI is available with a configured remote,
-           the issue title is fetched via `gh issue view` to generate the slug.
-           Valid types: feat | fix | docs | chore | refactor | test (default: feat)
-  list     List all worktrees with branch, path, and working tree status.
-  remove   Remove the worktree for the given issue number, prune metadata,
-           and delete the local branch only if it is already merged.
-  sync     Fetch/prune remote refs (if remote exists), prune stale worktrees,
-           and report ahead/behind counts relative to the base branch (non-destructive).
+  create   Create worktree (<repo>-worktrees/issue-<N>) and branch (<type>/issue-<N>[-<slug>]).
+           If [slug] is omitted and gh + origin are available, generates slug from issue title.
+           Auto-copies .env/.env.local (root and apps/*) and runs lockfile install if present.
+  list     List all worktrees with role, branch, clean/dirty status, and path.
+  remove   Remove issue worktree, prune metadata, and delete local branch if merged.
+  sync     Fetch/prune remote (if configured), prune stale worktrees, and show behind/ahead counts.
+
+Options:
+  --type <type>    Branch prefix: feat|fix|docs|chore|refactor|test (default: feat)
+  --base <branch>  Base branch name (default: main; env: WORKTREE_BASE_BRANCH)
+  --no-fetch       Skip `git fetch` and use local base branch (create only)
+  --no-gh          Skip `gh issue view` slug generation (create only)
+  --no-install     Skip dependency install (create only)
+  --force          Remove even if dirty or unmerged; unmerged branch is still preserved (remove only)
+
+Examples:
+  scripts/worktree.sh create 12 consent-api
+  scripts/worktree.sh create 15 --type fix --no-install
+  scripts/worktree.sh sync
+  scripts/worktree.sh remove 12
+
+Exit codes:
+  0  Success
+  1  Usage or input validation error
+  2  Repository state, conflict, or missing resource error
 EOF
 }
 
 resolve_repo_paths() {
   local common_dir
-  common_dir="$(git rev-parse --git-common-dir 2>/dev/null)" || die "Not inside a Git repository."
+  common_dir="$(git rev-parse --git-common-dir 2>/dev/null)" || die_state "Not inside a Git repository."
 
   if [ "$common_dir" = ".git" ]; then
     MAIN_ROOT="$(pwd -P)"
@@ -128,7 +160,7 @@ resolve_base_ref() {
       printf 'refs/remotes/%s/%s' "$DEFAULT_REMOTE" "$base"
       return 0
     fi
-    die "Remote branch '${DEFAULT_REMOTE}/${base}' not found. Refusing to silently fall back to local '${base}'."
+    die_state "Remote branch '${DEFAULT_REMOTE}/${base}' not found. Refusing to silently fall back to local '${base}'."
   fi
 
   warn "Remote '${DEFAULT_REMOTE}' is not configured. Using local branch '${base}'."
@@ -136,7 +168,7 @@ resolve_base_ref() {
     printf 'refs/heads/%s' "$base"
     return 0
   fi
-  die "Local base branch '${base}' not found."
+  die_state "Local base branch '${base}' not found."
 }
 
 find_existing_branch_for_issue() {
@@ -272,12 +304,12 @@ cmd_create() {
   worktree_path="${WORKTREES_ROOT}/issue-${issue}"
 
   if [ -e "$worktree_path" ]; then
-    die "Worktree path already exists: ${worktree_path}"
+    die_state "Worktree path already exists: ${worktree_path}"
   fi
 
   existing_branch="$(find_existing_branch_for_issue "$issue")"
   if [ -n "$existing_branch" ]; then
-    die "A local branch for Issue #${issue} already exists: ${existing_branch}"
+    die_state "A local branch for Issue #${issue} already exists: ${existing_branch}"
   fi
 
   start_point="$(resolve_base_ref "$base" "$do_fetch")"
@@ -369,7 +401,7 @@ cmd_remove() {
 
   local worktree_path="${WORKTREES_ROOT}/issue-${issue}"
   if [ "$worktree_path" = "$MAIN_ROOT" ]; then
-    die "Refusing to remove the main worktree."
+    die_state "Refusing to remove the main worktree."
   fi
 
   local registered=0 branch="" line wt_path="" wt_branch=""
@@ -394,13 +426,13 @@ cmd_remove() {
   done < <(git -C "$MAIN_ROOT" worktree list --porcelain; printf '\n')
 
   if [ "$registered" -eq 0 ] && [ ! -e "$worktree_path" ]; then
-    die "Worktree for Issue #${issue} not found at ${worktree_path}"
+    die_state "Worktree for Issue #${issue} not found at ${worktree_path}"
   fi
 
   if [ -d "$worktree_path" ]; then
     if [ -n "$(git -C "$worktree_path" status --porcelain 2>/dev/null)" ]; then
       if [ "$force" -eq 0 ]; then
-        die "Worktree '${worktree_path}' has uncommitted changes. Commit/stash them or re-run with --force."
+        die_state "Worktree '${worktree_path}' has uncommitted changes. Commit/stash them or re-run with --force."
       fi
       warn "Removing worktree with uncommitted changes (--force)."
     fi
@@ -417,7 +449,7 @@ cmd_remove() {
     if git -C "$MAIN_ROOT" merge-base --is-ancestor "refs/heads/${branch}" "$base_ref"; then
       merged=1
     elif [ "$force" -eq 0 ]; then
-      die "Branch '${branch}' is not merged into '${base_ref#refs/}'. Merge it first or re-run with --force (branch itself will be preserved)."
+      die_state "Branch '${branch}' is not merged into '${base_ref#refs/}'. Merge it first or re-run with --force (branch itself will be preserved)."
     fi
   fi
 
